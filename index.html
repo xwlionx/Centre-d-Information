@@ -1610,5 +1610,203 @@
       adminDashboard.hidden = false;
     });
   </script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, props = {}, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  };
+  const button = (text, onclick, secondary) =>
+    el("button", { type: "button", textContent: text, onclick,
+      className: "action-button" + (secondary ? " secondary" : "") });
+
+  document.head.append(el("style", { textContent: `
+    #news-view { align-content: start; }
+    #news-view h2 { margin: 0; }
+    .quiz-box { width: min(100%, 760px); margin: 0 auto; display: grid; gap: 14px; text-align: left; }
+    .quiz-card { padding: 16px 18px; border: 1px solid #c6d7d0; border-radius: 6px; background: #fff; }
+    .quiz-card fieldset { border: 0; padding: 0; margin: 0 0 14px; }
+    .quiz-card label { display: block; margin: 6px 0; }
+    .quiz-card input:not([type=radio]) { width: 100%; padding: 9px; margin-top: 4px; font: inherit; font-size: 16px; }
+    .quiz-card .choice { display: flex; gap: 8px; align-items: center; }
+    .quiz-box[hidden] { display: none; }
+    .quiz-card > .action-button.secondary { margin-top: 18px; }
+  ` }));
+
+  // Les quiz sont rangés dans la collection "pages" déjà utilisée.
+  const quizRef = () => db.doc("pages/quiz");
+  async function readQuizzes() {
+    const snap = await quizRef().get();
+    return (snap.exists && snap.data().items) || [];
+  }
+  const changeQuizzes = (change) => db.runTransaction(async (t) => {
+    const snap = await t.get(quizRef());
+    t.set(quizRef(), { items: change((snap.exists && snap.data().items) || []) });
+  });
+
+  // ---------- Page Actualités ----------
+  const newsList = el("div", { className: "quiz-box" });
+  const news = el("main", { id: "news-view", hidden: true },
+    el("h2", { textContent: "Actualités" }),
+    el("p", { className: "page-subtitle", textContent: "Les quiz de la classe." }),
+    newsList,
+    el("div", { className: "page-nav-row" },
+      button("← Retour", () => { news.hidden = true; subjectsView.hidden = false; })));
+  subjectsView.after(news);
+
+  function quizCard(quiz, quizIndex) {
+    const result = el("p", { role: "status" });
+    const fields = quiz.questions.map((q, i) =>
+      el("fieldset", {}, el("legend", { textContent: q.text }),
+        ...q.choices.map((choice, c) =>
+          el("label", { className: "choice" },
+            el("input", { type: "radio", name: `q${quizIndex}-${i}`, value: c }), choice))));
+    const check = button("Vérifier", () => {
+      let score = 0;
+      const lines = quiz.questions.map((q, i) => {
+        const picked = fields[i].querySelector("input:checked");
+        if (picked && Number(picked.value) === q.answer) { score += 1; return ""; }
+        return ` Question ${i + 1} : la bonne réponse est « ${q.choices[q.answer]} ».`;
+      });
+      result.textContent = `Score : ${score}/${quiz.questions.length}.` + lines.join("");
+    });
+    return el("article", { className: "quiz-card" },
+      el("h3", { textContent: quiz.title }), ...fields, check, result);
+  }
+
+  async function showNews() {
+    subjectsView.hidden = true;
+    news.hidden = false;
+    newsList.textContent = "Chargement…";
+    try {
+      const items = await readQuizzes();
+      newsList.replaceChildren(...items.map(quizCard));
+      if (!items.length) newsList.textContent = "Aucun quiz pour le moment.";
+    } catch (error) {
+      newsList.textContent = "Impossible de charger les quiz. Vérifiez la connexion.";
+    }
+  }
+  subjectsView.querySelector(".page-nav-row").append(button("Suite →", showNews));
+
+  // ---------- Sélection et éditeur de quiz ----------
+  const select = el("div", { id: "admin-select", className: "quiz-box" });
+  const editor = el("div", { className: "quiz-box", hidden: true });
+  const show = (panel) => {
+    select.hidden = panel !== select;
+    editor.hidden = panel !== editor;
+    adminDashboard.hidden = panel !== adminDashboard;
+    adminDetail.hidden = true;
+  };
+  select.append(
+    el("h2", { textContent: "Espace administrateur" }),
+    button("Classe de 3e12", () => show(adminDashboard)),
+    button("Ajouter un quiz", () => { show(editor); listQuizzes(); }),
+    button("Retour", () => {
+      adminView.hidden = true;
+      homeView.hidden = false;
+      siteFooter.hidden = false;
+    }, true));
+  adminView.prepend(select, editor);
+
+  // Le « Retour » des 30 pages revient maintenant à la sélection.
+  const oldBack = $("admin-back-button");
+  const newBack = oldBack.cloneNode(true);
+  newBack.onclick = () => show(select);
+  oldBack.replaceWith(newBack);
+
+  const title = el("input", { maxLength: 100 });
+  const questions = el("div", { className: "quiz-box" });
+  const status = el("p", { role: "status" });
+  let counter = 0;
+
+  function addQuestion() {
+    const group = `good${counter++}`;
+    const text = el("input", { className: "q-text", maxLength: 200 });
+    const rows = [1, 2, 3, 4].map((n) =>
+      el("div", { className: "choice" },
+        el("input", { type: "radio", name: group, checked: n === 1, ariaLabel: `Réponse ${n} correcte` }),
+        el("input", { placeholder: `Réponse ${n}`, ariaLabel: `Réponse ${n}`, maxLength: 120 })));
+    const card = el("div", { className: "quiz-card" },
+      el("label", {}, "Question", text),
+      el("p", { textContent: "Remplissez au moins 2 réponses et cochez la bonne." }),
+      ...rows,
+      button("Retirer la question", () => card.remove(), true));
+    questions.append(card);
+  }
+
+  function readForm() {
+    const list = [...questions.children].map((card) => {
+      const filled = [...card.querySelectorAll("div.choice")]
+        .map((row) => ({ good: row.children[0].checked, value: row.children[1].value.trim() }))
+        .filter((c) => c.value);
+      return { text: card.querySelector(".q-text").value.trim(),
+        choices: filled.map((c) => c.value), answer: filled.findIndex((c) => c.good) };
+    });
+    const valid = title.value.trim() && list.length &&
+      list.every((q) => q.text && q.choices.length >= 2 && q.answer >= 0);
+    return valid ? { id: Date.now(), title: title.value.trim(), questions: list } : null;
+  }
+
+  const publish = button("Publier le quiz", async () => {
+    const quiz = readForm();
+    if (!quiz) {
+      status.textContent = "Ajoutez un titre et, pour chaque question, un texte, 2 réponses et la bonne cochée.";
+      return;
+    }
+    publish.disabled = true;
+    status.textContent = "Publication…";
+    try {
+      await changeQuizzes((items) => [...items, quiz]);
+      title.value = "";
+      questions.replaceChildren();
+      addQuestion();
+      status.textContent = "Quiz publié.";
+      listQuizzes();
+    } catch (error) {
+      status.textContent = "Échec de la publication : " + (error.code || error.message);
+    }
+    publish.disabled = false;
+  });
+
+  const published = el("div", { className: "quiz-box" });
+  async function listQuizzes() {
+    published.textContent = "Chargement…";
+    try {
+      const items = await readQuizzes();
+      published.replaceChildren(...items.map((quiz) =>
+        el("div", { className: "quiz-card" }, el("p", { textContent: quiz.title }),
+          button("Supprimer", async () => {
+            if (!confirm(`Supprimer « ${quiz.title} » ?`)) return;
+            try {
+              await changeQuizzes((all) => all.filter((q) => q.id !== quiz.id));
+              listQuizzes();
+            } catch (error) {
+              status.textContent = "Échec de la suppression.";
+            }
+          }, true))));
+      if (!items.length) published.textContent = "Aucun quiz publié.";
+    } catch (error) {
+      published.textContent = "Impossible de charger les quiz.";
+    }
+  }
+
+  editor.append(
+    el("h2", { textContent: "Ajouter un quiz" }),
+    el("div", { className: "quiz-card" }, el("label", {}, "Titre du quiz", title)),
+    questions,
+    button("Ajouter une question", addQuestion, true),
+    publish, status,
+    el("h3", { textContent: "Quiz publiés" }), published,
+    button("Retour", () => show(select), true));
+  addQuestion();
+
+  // Après le bon code : afficher la page de sélection.
+  new MutationObserver(() => {
+    if (!adminView.hidden) { news.hidden = true; show(select); }
+  }).observe(adminView, { attributes: true, attributeFilter: ["hidden"] });
+})();
+</script>
 </body>
 </html>
