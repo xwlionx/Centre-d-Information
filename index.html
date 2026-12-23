@@ -1650,7 +1650,7 @@
   const newsList = el("div", { className: "quiz-box" });
   const news = el("main", { id: "news-view", hidden: true },
     el("h2", { textContent: "Actualités" }),
-    el("p", { className: "page-subtitle", textContent: "Les quiz de la classe." }),
+    el("p", { className: "page-subtitle", textContent: "Retrouvez ici des quiz chaque jour pour tester vos connaissances !" }),
     newsList,
     el("div", { className: "page-nav-row" },
       button("← Retour", () => { news.hidden = true; subjectsView.hidden = false; })));
@@ -1673,7 +1673,21 @@
       result.textContent = `Score : ${score}/${quiz.questions.length}.` + lines.join("");
     });
     return el("article", { className: "quiz-card" },
-      el("h3", { textContent: quiz.title }), ...fields, check, result);
+      el("h3", { textContent: label(quiz, quizIndex) }), ...fields, check, result);
+  }
+
+  // Numéro selon la date de publication : recalculé après chaque suppression.
+  const label = (quiz, i) => `Quiz ${i + 1} : ${quiz.title}`;
+  const byDate = (items) => [...items].sort((a, b) => a.id - b.id);
+
+  function showList(items) {
+    newsList.replaceChildren(...items.map((quiz, i) =>
+      button(`${label(quiz, i)} (${new Date(quiz.id).toLocaleDateString("fr-FR")})`, () => {
+        const card = quizCard(quiz, i);
+        card.append(button("Quitter le quiz", () => showList(items), true));
+        newsList.replaceChildren(card);
+      }, true)));
+    if (!items.length) newsList.textContent = "Aucun quiz pour le moment.";
   }
 
   async function showNews() {
@@ -1682,8 +1696,7 @@
     newsList.textContent = "Chargement…";
     try {
       const items = await readQuizzes();
-      newsList.replaceChildren(...items.map(quizCard));
-      if (!items.length) newsList.textContent = "Aucun quiz pour le moment.";
+      showList(byDate(items));
     } catch (error) {
       newsList.textContent = "Impossible de charger les quiz. Vérifiez la connexion.";
     }
@@ -1775,8 +1788,8 @@
     published.textContent = "Chargement…";
     try {
       const items = await readQuizzes();
-      published.replaceChildren(...items.map((quiz) =>
-        el("div", { className: "quiz-card" }, el("p", { textContent: quiz.title }),
+      published.replaceChildren(...byDate(items).map((quiz, i) =>
+        el("div", { className: "quiz-card" }, el("p", { textContent: label(quiz, i) }),
           button("Supprimer", async () => {
             if (!confirm(`Supprimer « ${quiz.title} » ?`)) return;
             try {
