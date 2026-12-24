@@ -1650,7 +1650,7 @@
   const newsList = el("div", { className: "quiz-box" });
   const news = el("main", { id: "news-view", hidden: true },
     el("h2", { textContent: "Actualités" }),
-    el("p", { className: "page-subtitle", textContent: "Retrouvez ici des quiz chaque jour pour tester vos connaissances !" }),
+    el("p", { className: "page-subtitle", textContent: "Retrouvez ici des quiz chaque jour pour tester vos connaissances, et des sondages pour donner votre avis !" }),
     newsList,
     el("div", { className: "page-nav-row" },
       button("← Retour", () => { news.hidden = true; subjectsView.hidden = false; })));
@@ -1687,7 +1687,53 @@
         card.append(button("Quitter le quiz", () => showList(items), true));
         newsList.replaceChildren(card);
       }, true)));
-    if (!items.length) newsList.textContent = "Aucun quiz pour le moment.";
+    byDate(polls).forEach((poll, i) => newsList.append(
+      button(`Sondage ${i + 1} : ${poll.question}`, () => openPoll(poll, i, items), true)));
+    if (!items.length && !polls.length) newsList.textContent = "Aucun quiz ni sondage pour le moment.";
+  }
+
+  // ---------- Sondages ----------
+  let polls = [];
+  const pollRef = () => db.doc("pages/sondages");
+  async function readPolls() {
+    const snap = await pollRef().get();
+    return (snap.exists && snap.data().items) || [];
+  }
+  const changePolls = (change) => db.runTransaction(async (t) => {
+    const snap = await t.get(pollRef());
+    t.set(pollRef(), { items: change((snap.exists && snap.data().items) || []) });
+  });
+  // Un seul vote par appareil.
+  const hasVoted = (id) => {
+    try { return localStorage.getItem(`sondage-${id}`) === "oui"; } catch (e) { return false; }
+  };
+
+  function openPoll(poll, index, quizzes) {
+    const status = el("p", { role: "status" });
+    const fieldset = el("fieldset", {}, el("legend", { textContent: poll.question }),
+      ...poll.choices.map((choice, c) => el("label", { className: "choice" },
+        el("input", { type: "radio", name: "vote", value: c }), choice)));
+    const send = button("Voter", async () => {
+      const picked = fieldset.querySelector("input:checked");
+      if (!picked) { status.textContent = "Choisissez une réponse."; return; }
+      send.disabled = true;
+      try {
+        await changePolls((all) => all.map((s) => s.id !== poll.id ? s :
+          { ...s, votes: s.votes.map((v, c) => v + (c === Number(picked.value) ? 1 : 0)) }));
+        try { localStorage.setItem(`sondage-${poll.id}`, "oui"); } catch (e) {}
+        status.textContent = "Merci, votre vote est enregistré.";
+      } catch (error) {
+        send.disabled = false;
+        status.textContent = "Échec du vote : " + (error.code || error.message);
+      }
+    });
+    if (hasVoted(poll.id)) {
+      send.disabled = true;
+      status.textContent = "Vous avez déjà voté à ce sondage.";
+    }
+    newsList.replaceChildren(el("article", { className: "quiz-card" },
+      el("h3", { textContent: `Sondage ${index + 1}` }), fieldset, send, status,
+      button("Quitter le sondage", () => showList(quizzes), true)));
   }
 
   async function showNews() {
@@ -1696,9 +1742,10 @@
     newsList.textContent = "Chargement…";
     try {
       const items = await readQuizzes();
+      polls = await readPolls();
       showList(byDate(items));
     } catch (error) {
-      newsList.textContent = "Impossible de charger les quiz. Vérifiez la connexion.";
+      newsList.textContent = "Impossible de charger les actualités. Vérifiez la connexion.";
     }
   }
   subjectsView.querySelector(".page-nav-row").append(button("Suite →", showNews));
@@ -1706,7 +1753,9 @@
   // ---------- Sélection et éditeur de quiz ----------
   const select = el("div", { id: "admin-select", className: "quiz-box" });
   const editor = el("div", { className: "quiz-box", hidden: true });
+  const pollPanel = el("div", { className: "quiz-box", hidden: true });
   const show = (panel) => {
+    pollPanel.hidden = panel !== pollPanel;
     select.hidden = panel !== select;
     editor.hidden = panel !== editor;
     adminDashboard.hidden = panel !== adminDashboard;
@@ -1814,6 +1863,75 @@
     el("h3", { textContent: "Quiz publiés" }), published,
     button("Retour", () => show(select), true));
   addQuestion();
+
+  // ---------- Onglet admin « Sondage » ----------
+  const pollQuestion = el("input", { maxLength: 200 });
+  const pollChoices = [1, 2, 3, 4].map((n) =>
+    el("input", { placeholder: `Réponse ${n}`, ariaLabel: `Réponse ${n}`, maxLength: 120 }));
+  const pollStatus = el("p", { role: "status" });
+  const results = el("div", { className: "quiz-box" });
+
+  async function listResults() {
+    results.textContent = "Chargement…";
+    try {
+      const all = byDate(await readPolls());
+      results.replaceChildren(...all.map((poll, i) => {
+        const total = poll.votes.reduce((a, b) => a + b, 0);
+        return el("div", { className: "quiz-card" },
+          el("h3", { textContent: `Sondage ${i + 1} : ${poll.question}` }),
+          el("p", { textContent: `${total} vote(s)` }),
+          ...poll.choices.map((choice, c) => {
+            const percent = total ? Math.round((poll.votes[c] / total) * 100) : 0;
+            return el("label", {}, `${choice} : ${poll.votes[c]} (${percent} %)`,
+              el("progress", { max: 100, value: percent, style: "width:100%" }));
+          }),
+          button("Supprimer", async () => {
+            if (!confirm(`Supprimer « ${poll.question} » et ses résultats ?`)) return;
+            try {
+              await changePolls((list) => list.filter((s) => s.id !== poll.id));
+              listResults();
+            } catch (error) {
+              pollStatus.textContent = "Échec de la suppression.";
+            }
+          }, true));
+      }));
+      if (!all.length) results.textContent = "Aucun sondage publié.";
+    } catch (error) {
+      results.textContent = "Impossible de charger les résultats.";
+    }
+  }
+
+  const publishPoll = button("Publier le sondage", async () => {
+    const question = pollQuestion.value.trim();
+    const choices = pollChoices.map((input) => input.value.trim()).filter(Boolean);
+    if (!question || choices.length < 2) {
+      pollStatus.textContent = "Écrivez une question et au moins 2 réponses.";
+      return;
+    }
+    publishPoll.disabled = true;
+    try {
+      await changePolls((list) => [...list,
+        { id: Date.now(), question, choices, votes: choices.map(() => 0) }]);
+      pollQuestion.value = "";
+      pollChoices.forEach((input) => { input.value = ""; });
+      pollStatus.textContent = "Sondage publié.";
+      listResults();
+    } catch (error) {
+      pollStatus.textContent = "Échec de la publication : " + (error.code || error.message);
+    }
+    publishPoll.disabled = false;
+  });
+
+  pollPanel.append(
+    el("h2", { textContent: "Sondage" }),
+    el("div", { className: "quiz-card" },
+      el("label", {}, "Question du sondage", pollQuestion), ...pollChoices),
+    publishPoll, pollStatus,
+    el("h3", { textContent: "Résultats" }), results,
+    button("Actualiser les résultats", listResults, true),
+    button("Retour", () => show(select), true));
+  adminView.append(pollPanel);
+  select.insertBefore(button("Sondage", () => { show(pollPanel); listResults(); }), select.lastChild);
 
   // Après le bon code : afficher la page de sélection.
   new MutationObserver(() => {
