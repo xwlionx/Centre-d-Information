@@ -1713,15 +1713,24 @@
     const fieldset = el("fieldset", {}, el("legend", { textContent: poll.question }),
       ...poll.choices.map((choice, c) => el("label", { className: "choice" },
         el("input", { type: "radio", name: "vote", value: c }), choice)));
-    const send = button("Voter", async () => {
+    const free = poll.type === "libre";
+    const answer = el("textarea", { maxLength: 300, rows: 4, ariaLabel: "Votre réponse",
+      placeholder: "Écrivez votre réponse (sans nom de famille)", style: "width:100%;font:inherit" });
+    if (free) fieldset.append(answer);
+    const send = button(free ? "Envoyer" : "Voter", async () => {
       const picked = fieldset.querySelector("input:checked");
-      if (!picked) { status.textContent = "Choisissez une réponse."; return; }
+      const text = answer.value.trim();
+      if (free ? !text : !picked) {
+        status.textContent = free ? "Écrivez une réponse." : "Choisissez une réponse.";
+        return;
+      }
       send.disabled = true;
       try {
         await changePolls((all) => all.map((s) => s.id !== poll.id ? s :
+          free ? { ...s, answers: [...s.answers, text] } :
           { ...s, votes: s.votes.map((v, c) => v + (c === Number(picked.value) ? 1 : 0)) }));
         try { localStorage.setItem(`sondage-${poll.id}`, "oui"); } catch (e) {}
-        status.textContent = "Merci, votre vote est enregistré.";
+        status.textContent = "Merci, votre réponse est enregistrée.";
       } catch (error) {
         send.disabled = false;
         status.textContent = "Échec du vote : " + (error.code || error.message);
@@ -1729,7 +1738,7 @@
     });
     if (hasVoted(poll.id)) {
       send.disabled = true;
-      status.textContent = "Vous avez déjà voté à ce sondage.";
+      status.textContent = "Vous avez déjà répondu à ce sondage.";
     }
     newsList.replaceChildren(el("article", { className: "quiz-card" },
       el("h3", { textContent: `Sondage ${index + 1}` }), fieldset, send, status,
@@ -1869,6 +1878,10 @@
   const pollChoices = [1, 2, 3, 4].map((n) =>
     el("input", { placeholder: `Réponse ${n}`, ariaLabel: `Réponse ${n}`, maxLength: 120 }));
   const pollStatus = el("p", { role: "status" });
+  const pollType = el("select", { style: "width:100%;padding:9px;font:inherit" },
+    el("option", { value: "choix", textContent: "Je propose les réponses" }),
+    el("option", { value: "libre", textContent: "Les élèves écrivent leur réponse" }));
+  pollType.onchange = () => pollChoices.forEach((input) => { input.hidden = pollType.value === "libre"; });
   const results = el("div", { className: "quiz-box" });
 
   async function listResults() {
@@ -1876,10 +1889,12 @@
     try {
       const all = byDate(await readPolls());
       results.replaceChildren(...all.map((poll, i) => {
-        const total = poll.votes.reduce((a, b) => a + b, 0);
+        const free = poll.type === "libre";
+        const total = free ? poll.answers.length : poll.votes.reduce((a, b) => a + b, 0);
         return el("div", { className: "quiz-card" },
           el("h3", { textContent: `Sondage ${i + 1} : ${poll.question}` }),
-          el("p", { textContent: `${total} vote(s)` }),
+          el("p", { textContent: `${total} réponse(s)` }),
+          ...(free ? poll.answers.map((t) => el("p", { textContent: `• ${t}` })) : []),
           ...poll.choices.map((choice, c) => {
             const percent = total ? Math.round((poll.votes[c] / total) * 100) : 0;
             return el("label", {}, `${choice} : ${poll.votes[c]} (${percent} %)`,
@@ -1904,14 +1919,16 @@
   const publishPoll = button("Publier le sondage", async () => {
     const question = pollQuestion.value.trim();
     const choices = pollChoices.map((input) => input.value.trim()).filter(Boolean);
-    if (!question || choices.length < 2) {
-      pollStatus.textContent = "Écrivez une question et au moins 2 réponses.";
+    const free = pollType.value === "libre";
+    if (!question || (!free && choices.length < 2)) {
+      pollStatus.textContent = free ? "Écrivez une question." : "Écrivez une question et au moins 2 réponses.";
       return;
     }
     publishPoll.disabled = true;
     try {
       await changePolls((list) => [...list,
-        { id: Date.now(), question, choices, votes: choices.map(() => 0) }]);
+        free ? { id: Date.now(), type: "libre", question, choices: [], votes: [], answers: [] } :
+          { id: Date.now(), question, choices, votes: choices.map(() => 0) }]);
       pollQuestion.value = "";
       pollChoices.forEach((input) => { input.value = ""; });
       pollStatus.textContent = "Sondage publié.";
@@ -1925,7 +1942,8 @@
   pollPanel.append(
     el("h2", { textContent: "Sondage" }),
     el("div", { className: "quiz-card" },
-      el("label", {}, "Question du sondage", pollQuestion), ...pollChoices),
+      el("label", {}, "Question du sondage", pollQuestion),
+      el("label", {}, "Type de réponse", pollType), ...pollChoices),
     publishPoll, pollStatus,
     el("h3", { textContent: "Résultats" }), results,
     button("Actualiser les résultats", listResults, true),
